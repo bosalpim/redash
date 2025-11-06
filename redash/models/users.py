@@ -110,6 +110,12 @@ class User(
     is_email_verified = json_cast_property(
         db.Boolean(True), "details", "is_email_verified", default=True
     )
+    birth_date = json_cast_property(
+        db.Date(), "details", "birth_date", default=None
+    )
+    gender = json_cast_property(
+        db.String(20), "details", "gender", default=None
+    )
 
     __tablename__ = "users"
     __table_args__ = (db.Index("users_org_id_email", "org_id", "email", unique=True),)
@@ -125,6 +131,17 @@ class User(
     @property
     def is_disabled(self):
         return self.disabled_at is not None
+
+    @property
+    def age(self):
+        """Calculate age from birth_date"""
+        if self.birth_date is None:
+            return None
+        from datetime import date
+        today = date.today()
+        return today.year - self.birth_date.year - (
+            (today.month, today.day) < (self.birth_date.month, self.birth_date.day)
+        )
 
     def disable(self):
         self.disabled_at = db.func.now()
@@ -155,6 +172,9 @@ class User(
             "active_at": self.active_at,
             "is_invitation_pending": self.is_invitation_pending,
             "is_email_verified": self.is_email_verified,
+            "birth_date": self.birth_date,
+            "gender": self.gender,
+            "age": self.age,
         }
 
         if self.password_hash is None:
@@ -233,6 +253,43 @@ class User(
     @classmethod
     def find_by_email(cls, email):
         return cls.query.filter(cls.email == email)
+
+    @classmethod
+    def count_by_gender_and_age(cls, org, min_age=45):
+        """
+        Count users by gender for users aged min_age or older.
+
+        Args:
+            org: Organization to filter by
+            min_age: Minimum age threshold (default: 45)
+
+        Returns:
+            dict: Dictionary with gender as key and count as value
+            Example: {'male': 10, 'female': 15, 'other': 2, None: 5}
+        """
+        from datetime import date
+        from sqlalchemy import func, cast
+
+        # Calculate the birth date for min_age years ago
+        today = date.today()
+        max_birth_date = date(today.year - min_age, today.month, today.day)
+
+        # Query users with birth_date <= max_birth_date (older than min_age)
+        results = db.session.query(
+            func.coalesce(
+                cast(cls.details['gender'].astext, db.String),
+                'unknown'
+            ).label('gender'),
+            func.count(cls.id).label('count')
+        ).filter(
+            cls.org == org,
+            cls.disabled_at.is_(None),
+            cast(cls.details['birth_date'].astext, db.Date) <= max_birth_date
+        ).group_by(
+            cast(cls.details['gender'].astext, db.String)
+        ).all()
+
+        return {result.gender: result.count for result in results}
 
     def hash_password(self, password):
         self.password_hash = pwd_context.encrypt(password)
